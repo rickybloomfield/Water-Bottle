@@ -59,6 +59,8 @@ targets:
         NSHealthUpdateUsageDescription: Logs the water you drink from the bottle as water intake.
         UIBackgroundModes: [bluetooth-central, fetch]
         BGTaskSchedulerPermittedIdentifiers: [com.rickybloomfield.HidrateTestApp.refresh]
+        # No encryption of its own, so App Store Connect needn't ask about each build.
+        ITSAppUsesNonExemptEncryption: false
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
     settings:
@@ -67,7 +69,7 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         SWIFT_STRICT_CONCURRENCY: complete
         MARKETING_VERSION: "0.1.0"
-        CURRENT_PROJECT_VERSION: "54"
+        CURRENT_PROJECT_VERSION: "55"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
 
   HidrateWidgets:
@@ -95,7 +97,7 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         SWIFT_STRICT_CONCURRENCY: complete
         MARKETING_VERSION: "0.1.0"
-        CURRENT_PROJECT_VERSION: "54"
+        CURRENT_PROJECT_VERSION: "55"
 
   HidrateWatchApp:
     type: application
@@ -128,7 +130,7 @@ targets:
         TARGETED_DEVICE_FAMILY: "4"
         SWIFT_STRICT_CONCURRENCY: complete
         MARKETING_VERSION: "0.1.0"
-        CURRENT_PROJECT_VERSION: "54"
+        CURRENT_PROJECT_VERSION: "55"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
 
   HidrateWatchWidgets:
@@ -156,4 +158,4 @@ targets:
         TARGETED_DEVICE_FAMILY: "4"
         SWIFT_STRICT_CONCURRENCY: complete
         MARKETING_VERSION: "0.1.0"
-        CURRENT_PROJECT_VERSION: "54"
+        CURRENT_PROJECT_VERSION: "55"

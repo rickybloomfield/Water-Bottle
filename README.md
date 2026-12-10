@@ -507,6 +507,27 @@ Hidrate app: the bottle only accepts one connection.
 5. Drink and set the bottle down. The drop is logged, written to Health, and the bottle
    glows blue. The Today tab's bottle drains to match.
 
+## Releasing to TestFlight
+
+```bash
+tools/release/release.sh --notes "What changed since the last build"
+```
+
+It generates the project, archives it with the next build number, uploads the app, widget,
+watch app and complication together, and sends them to the **TestFlight Internal** group.
+`--help` lists the ways to stop partway. Xcode has to be signed in to the team, which is how
+the build is signed; the upload uses an App Store Connect API key named in
+`tools/release/asc.env` (copy `asc.env.example`; git ignores the real one).
+
+The script can't make the app's record in App Store Connect, because Apple's API doesn't
+allow it. The first build goes up by hand, which creates it:
+
+1. `tools/release/release.sh --archive-only`
+2. In Xcode, **Window → Organizer → Archives**, choose the archive, then **Distribute App →
+   App Store Connect**.
+3. `tools/release/asc.py internal-group --bundle-id com.rickybloomfield.HidrateTestApp
+   --group "TestFlight Internal" --tester <email>`, with the variables in `asc.env` exported.
+
 ## Quick start (Mac CLI)
 
 ```bash
@@ -545,7 +566,8 @@ swift test
 ## Troubleshooting a session
 
 The app writes every event to `Documents/hidrate-session.log` inside its container.
-Export it from **Explore → ⋯ → Share session log**, or pull it over USB:
+Export it from **Explore → ⋯ → Share session log**, or, if Xcode installed the app rather than
+TestFlight, pull it over USB:
 
 ```bash
 xcrun devicectl device copy from --device 00008140-000A7DD422D8801C \
