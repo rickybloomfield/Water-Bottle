@@ -30,8 +30,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
             app.sessionLog.write("relaunched by CoreBluetooth")
         }
 
-        // Registration has to happen before this method returns.
-        BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.refreshTaskIdentifier, using: nil) { task in
+        // Registration has to happen before this method returns. On the main queue because
+        // this closure belongs to the main actor, and Swift checks: with no queue named,
+        // iOS calls it on one of its own and every refresh is a crash.
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.refreshTaskIdentifier, using: .main) { task in
             Self.handle(task)
         }
         return true
@@ -55,8 +57,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         do {
             try BGTaskScheduler.shared.submit(request)
         } catch {
-            // Refreshes do run — sixty in three days of logs — but if the ask itself is
-            // refused, say so.
+            // A refresh that does run writes "background refresh" at the start of a line;
+            // the same words inside a watchlog line are the watch's own.
             let reason = "\(error)"
             Task { @MainActor in AppState.shared.sessionLog.write("background refresh not scheduled: \(reason)") }
         }
