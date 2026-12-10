@@ -61,13 +61,33 @@ extension AppState {
         publishSnapshot()
     }
 
-    /// Drinks tapped in the widget sit in the shared queue until the app next runs; this
-    /// turns them into real entries, which is what writes them to Apple Health.
+    /// Turns the drinks in the shared queue into real entries, which is what writes them to
+    /// Apple Health and sends them to the watch. A tap on the widget runs in this app and
+    /// comes straight here; before iOS 27 it waits in the queue until the app next runs.
     func adoptPendingDrinks() {
         let pending = HydrationStore.pendingDrinks()
         guard !pending.isEmpty else { return }
         HydrationStore.replacePending(with: [])
         for drink in pending { adopt(drink) }
+    }
+
+    /// An amount tapped on the widget, with the app launched in the background to take it.
+    ///
+    /// Through the queue even so: it picks up anything left there, and there is one way in
+    /// for a widget drink whichever process the tap ran in. Adopting publishes, which is
+    /// what redraws the watch face.
+    ///
+    /// The catch-up is held open rather than waited for. Until this returns the widget
+    /// neither shows the new total nor takes another tap, and Health can take seconds.
+    func logFromWidget(volumeML: Double) {
+        sessionLog.write("widget tapped \(Int(volumeML))mL")
+        HydrationStore.addPendingDrink(volumeML: volumeML, origin: .widget)
+        adoptPendingDrinks()
+        let hold = BackgroundHold("widget drink")
+        Task {
+            await catchUp()
+            hold.release()
+        }
     }
 
     /// Also the landing point for a drink arriving from the watch.
@@ -114,6 +134,14 @@ extension AppState {
         guard !deletedDrinkIDs.contains(id) else { return }
         deletedDrinkIDs.append(id)
         if deletedDrinkIDs.count > 50 { deletedDrinkIDs.removeFirst(deletedDrinkIDs.count - 50) }
+    }
+}
+
+/// What a tap on the widget means in this process; the widget has its own.
+enum WidgetTap {
+    @MainActor
+    static func log(volumeML: Double) async {
+        AppState.shared.logFromWidget(volumeML: volumeML)
     }
 }
 

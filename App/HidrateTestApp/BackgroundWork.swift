@@ -4,11 +4,11 @@ import UIKit
 
 /// Keeps the app useful while it isn't on screen.
 ///
-/// Three things wake it: CoreBluetooth restoring the bottle connection, WatchConnectivity
-/// delivering a drink from the wrist, and HealthKit reporting water logged by another app.
-/// All three need `AppState` to exist before the UI does, which is what this delegate is
-/// for. On top of them, a periodic refresh catches whatever slipped through — drinks tapped
-/// on the widget, a bottle whose connection went stale.
+/// Four things wake it: CoreBluetooth restoring the bottle connection, WatchConnectivity
+/// delivering a drink from the wrist, a tap on the widget, and HealthKit reporting water
+/// logged by another app. All four need `AppState` to exist before the UI does, which is
+/// what this delegate is for. On top of them, a periodic refresh catches whatever slipped
+/// through, such as a bottle whose connection went stale.
 final class AppDelegate: NSObject, UIApplicationDelegate {
     static let refreshTaskIdentifier = "com.rickybloomfield.HidrateTestApp.refresh"
 
@@ -60,5 +60,24 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
             let reason = "\(error)"
             Task { @MainActor in AppState.shared.sessionLog.write("background refresh not scheduled: \(reason)") }
         }
+    }
+}
+
+/// Keeps the app from being suspended until it is released, or until iOS says time is up,
+/// for work that outlives whatever woke the app.
+@MainActor
+final class BackgroundHold {
+    private var identifier = UIBackgroundTaskIdentifier.invalid
+
+    init(_ name: String) {
+        // Not weak: iOS kills an app whose time runs out with the task still open, so
+        // whoever made this being gone must not stop it being ended.
+        identifier = UIApplication.shared.beginBackgroundTask(withName: name) { self.release() }
+    }
+
+    func release() {
+        guard identifier != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(identifier)
+        identifier = .invalid
     }
 }

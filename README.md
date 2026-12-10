@@ -50,12 +50,23 @@ the `group.com.rickybloomfield.HidrateTestApp` app group after every change, and
 the watch over WatchConnectivity. Nothing else crosses the boundary, so the widget and the
 watch never need HidrateKit, Bluetooth or Health.
 
-A tap on the widget or the watch does not wait for the app. It goes into a pending queue
+A tap on the watch does not wait for the phone. It goes into a pending queue
 next to the snapshot and counts toward the displayed total straight away; when the phone
 app next runs it adopts those drinks into its history and writes them to Apple Health —
 trying again at each catch-up if Health refused the write, as it can for an app woken in
 the background — then echoes their ids back so the sender stops counting them itself. So a drink logged on
 a watch out of range of the phone still lands, exactly once.
+
+A tap on the widget runs in the phone app, which iOS launches in the background for it if
+need be, so the drink is in the history and on its way to the watch as the widget redraws.
+It used to run in the widget, which can reach neither Health nor the watch, and wait in the
+same kind of queue for something else to launch the app. Over 26 days of one phone's log
+the typical wait was about twenty minutes and the longest nearly six hours, and opening the
+watch app ended it, because that asks the phone for the numbers: a complication that only
+updated when you tapped it. Choosing where a widget's button runs needs iOS 27; before that
+the queue is still how it works. The app hands the tap back as soon as the drink is adopted
+and finishes with Health afterwards, because until it does the widget neither redraws nor
+takes another tap.
 
 A swipe on the watch is the same thing in reverse. The drink leaves the list and the total
 at once, and a deletion request goes to the phone, which removes the drink from its history
@@ -77,9 +88,8 @@ Keeping the three of them agreeing takes three rules:
   budget. Republishing on every Health re-read and every scene change spent that budget on
   nothing, and then a real change had no reload left to spend.
 * **The watch asks, rather than only waiting to be told.** When the watch app opens, or the
-  phone comes back into range, it sends a message — which wakes the phone, has it adopt
-  anything sitting in the widget's queue, and replies with the result. That is the path a
-  widget tap takes to the wrist.
+  phone comes back into range, it sends a message — which wakes the phone, has it catch up
+  with Health and anything left in the widget's queue, and replies with the result.
 * **A drink or a deletion from the watch goes out twice**, as a live message and as a
   queued transfer. The phone keys both by id, so arriving twice costs nothing, and
   arriving late does.
@@ -141,17 +151,18 @@ opens either.
 
 ## Keeping up while nothing is on screen
 
-Four things wake the app, and each ends in the same place — republish the snapshot, reload
+Five things wake the app, and each ends in the same place — republish the snapshot, reload
 the widget, push to the watch:
 
 * **CoreBluetooth restoration.** The client is created with a restore identifier, so iOS
   relaunches the app when the bottle reconnects and hands the peripheral back.
 * **A drink from the watch**, delivered by WatchConnectivity even if the phone was asleep.
+* **A tap on the widget**, whose buttons run in the app (from iOS 27).
 * **Water logged in Health by another app.** Background delivery is enabled on the water
   type, so the observer fires without the app being open.
 * **A background refresh**, roughly every fifteen minutes when iOS feels like it, which
-  adopts anything tapped on the widget, prods a stalled bottle connection, and re-reads
-  Health.
+  adopts anything left in the widget's queue, prods a stalled bottle connection, and
+  re-reads Health.
 
 All of them need `AppState` to exist before any view does, so it is a single instance built
 by the app delegate at launch rather than by the first view. The watch app does the same

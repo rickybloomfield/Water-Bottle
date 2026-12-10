@@ -24,6 +24,8 @@ targets:
     sources:
       - path: HidrateTestApp
       - path: Shared
+      # The widget's buttons run in the app, so it needs the intent too.
+      - path: HidrateWidgets/LogDrinkIntent.swift
       - path: AppIcon.icon
         type: file
         buildPhase: resources
