@@ -183,7 +183,8 @@ its write was stuck is put right in Health afterwards. The rings for the week an
 wait for it.
 
 A background refresh that iOS calls time on is ended there and then, whatever it was still
-waiting for.
+waiting for. The watch app has a limit of its own: it lets go of a delivery it is holding
+after 12 seconds, because watchOS kills it at 15.
 
 The link itself is believed only as far as CoreBluetooth confirms it. When the bottle
 turns up under a new address, the pending connect to the old one is cancelled, and the

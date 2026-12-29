@@ -65,11 +65,12 @@ final class WatchAppDelegate: NSObject, WKApplicationDelegate {
         // Not settled at the handover even when nothing is reported pending: the context
         // that woke the app has been seen to land a tenth of a second later, with
         // `hasContentPending` already false. A delivery settles them; failing that, a
-        // short grace period does, and failing everything the deadline.
+        // short grace period does, and failing everything the deadline — which has to come
+        // before watchOS's own: it kills an app that holds one of these for 15 seconds.
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(3))
             self.settleConnectivityTasks(reason: "grace period")
-            try? await Task.sleep(for: .seconds(17))
+            try? await Task.sleep(for: .seconds(9))
             self.settleConnectivityTasks(reason: "deadline", force: true)
         }
     }
