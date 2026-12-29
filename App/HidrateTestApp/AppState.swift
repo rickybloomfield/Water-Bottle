@@ -273,7 +273,20 @@ final class AppState {
     private(set) var lastZeroMove: ZeroMove?
 
     private(set) var healthTodayML: Double?
-    private(set) var healthAuthorized = false
+    /// Whether Health lets this app write water, as of the last time it said. Kept between
+    /// launches, because asking can take as long as Health likes and the app has to be able
+    /// to open without the answer.
+    private(set) var healthAuthorized: Bool {
+        didSet {
+            guard healthAuthorized != oldValue else { return }
+            defaults.set(healthAuthorized, forKey: Keys.healthAuthorized)
+            // Days read without Health are missing what other apps logged.
+            entriesRevision &+= 1
+            refreshStreakSoon()
+        }
+    }
+    /// Drinks on their way to Health.
+    private var healthWritesInFlight: Set<UUID> = []
     /// Today's water samples written by *other* apps (ours are already in `entries`).
     private(set) var externalTodaySamples: [WaterSample] = []
     var lastError: String?
@@ -284,6 +297,7 @@ final class AppState {
 
     private enum Keys {
         static let autoLog = "app.autoLogToHealth"
+        static let healthAuthorized = "app.healthAuthorized"
         static let source = "app.intakeSource"
         static let minimumLog = "app.minimumLogML"
         static let capacity = "app.capacityML"
@@ -360,6 +374,7 @@ final class AppState {
         model = HidrateBottleModel(client: HidrateBottleClient(options: options))
 
         autoLogToHealth = defaults.object(forKey: Keys.autoLog) as? Bool ?? true
+        healthAuthorized = defaults.bool(forKey: Keys.healthAuthorized)
         intakeSource = defaults.string(forKey: Keys.source).flatMap(IntakeSource.init(rawValue:)) ?? .weight
         minimumLogML = defaults.object(forKey: Keys.minimumLog) as? Double ?? 15
         storedCapacityML = defaults.object(forKey: Keys.capacity) as? Double ?? BottleCalibration.capacityML(ounces: 21)
@@ -418,7 +433,6 @@ final class AppState {
             self?.absorb(event)
         }
 
-        healthAuthorized = HealthKitWaterLogger.isAvailable && health.canWrite
         sessionLog.write("restored \(model.restoredStateDescription)")
         // The phone can be locked when CoreBluetooth relaunches this app, and a locked
         // phone's preferences read back empty. Pick them up the moment they can be read.
@@ -911,22 +925,38 @@ final class AppState {
     /// nobody asked for shouldn't greet them with an error when the app next opens.
     func logToHealth(_ entry: IntakeEntry, quietly: Bool = false) async {
         sessionLog.write("healthkit write \(Int(entry.volumeML))mL for \(entry.id)")
-        guard let index = entries.firstIndex(where: { $0.id == entry.id }), entries[index].healthKitUUID == nil else { return }
+        guard let written = entries.first(where: { $0.id == entry.id }), written.healthKitUUID == nil else { return }
+        // Health can sit on a write for as long as it likes, and each catch-up meanwhile
+        // would send the same drink again, all of them landing when it comes back.
+        guard healthWritesInFlight.insert(entry.id).inserted else {
+            return sessionLog.write("healthkit write of \(entry.id) is already waiting on Health")
+        }
         do {
             var metadata: [String: String] = [
-                HealthKitWaterLogger.MetadataKey.source: entry.source.rawValue,
+                HealthKitWaterLogger.MetadataKey.source: written.source.rawValue,
                 HealthKitWaterLogger.MetadataKey.eventID: entry.id.uuidString,
             ]
-            if let before = entry.rawBefore { metadata[HealthKitWaterLogger.MetadataKey.rawBefore] = String(before) }
-            if let after = entry.rawAfter { metadata[HealthKitWaterLogger.MetadataKey.rawAfter] = String(after) }
+            if let before = written.rawBefore { metadata[HealthKitWaterLogger.MetadataKey.rawBefore] = String(before) }
+            if let after = written.rawAfter { metadata[HealthKitWaterLogger.MetadataKey.rawAfter] = String(after) }
             let device = WaterSourceDevice(deviceInformation: model.deviceInformation, localIdentifier: model.connectedBottleName)
-            let uuid = try await health.logWater(milliliters: entry.volumeML, at: entry.date, device: device, metadata: metadata)
-            if let index = entries.firstIndex(where: { $0.id == entry.id }) {
+            let uuid = try await health.logWater(milliliters: written.volumeML, at: written.date, device: device, metadata: metadata)
+            healthWritesInFlight.remove(entry.id)
+            let index = entries.firstIndex { $0.id == entry.id }
+            if let index, entries[index].volumeML == written.volumeML, entries[index].date == written.date {
                 entries[index].healthKitUUID = uuid
                 entries[index].healthError = nil
+            } else {
+                // Deleted or corrected while Health had it: what was written is not what
+                // the app holds any more, so it comes out, and a correction goes in.
+                pendingHealthDeletions.append(PendingHealthDeletion(uuid: uuid, date: written.date, volumeML: written.volumeML))
+                await flushHealthDeletions()
+                if let current = entries.first(where: { $0.id == entry.id }), autoLogToHealth, current.volumeML >= minimumLogML {
+                    await logToHealth(current, quietly: quietly)
+                }
             }
             await refreshHealthTotal()
         } catch {
+            healthWritesInFlight.remove(entry.id)
             sessionLog.write("healthkit write of \(entry.id) failed: \(error.localizedDescription)")
             if let index = entries.firstIndex(where: { $0.id == entry.id }) {
                 entries[index].healthError = error.localizedDescription
@@ -967,8 +997,9 @@ final class AppState {
         entries[index].healthError = nil
         sessionLog.write("edited \(Int(entries[index].volumeML))mL at \(Format.time.string(from: date))")
         await flushHealthDeletions()
-        if autoLogToHealth, entries[index].volumeML >= minimumLogML {
-            await logToHealth(entries[index])
+        // Looked up again: the list can have changed while Health was being waited for.
+        if let current = entries.first(where: { $0.id == entry.id }), autoLogToHealth, current.volumeML >= minimumLogML {
+            await logToHealth(current)
         }
         await refreshHealthTotal()
     }
@@ -1055,7 +1086,7 @@ final class AppState {
     func requestHealthAccess() async {
         do {
             try await health.requestAuthorization()
-            healthAuthorized = health.canWrite
+            healthAuthorized = await health.canWrite
             if !healthAuthorized { lastError = "Health access was not granted for water intake." }
             startHealthObserver()
             await refreshHealthTotal()
@@ -1066,7 +1097,7 @@ final class AppState {
 
     func refreshHealthTotal() async {
         guard HealthKitWaterLogger.isAvailable else { return }
-        healthAuthorized = health.canWrite
+        healthAuthorized = await health.canWrite
         healthTodayML = try? await health.todayTotalML()
         if let samples = try? await health.todaySamples() {
             let mine = Set(entries.compactMap(\.healthKitUUID))
@@ -1086,8 +1117,10 @@ final class AppState {
                 finished()
             }
         }
-        guard health.canWrite else { return }
-        Task { [health] in try? await health.enableBackgroundDelivery() }
+        Task { [health] in
+            guard await health.canWrite else { return }
+            try? await health.enableBackgroundDelivery()
+        }
     }
 
     /// One pass of catching up, for a background refresh: take over anything logged on the

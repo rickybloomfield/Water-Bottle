@@ -42,11 +42,16 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     private static func handle(_ task: BGTask) {
         // Ask for the next one first: if this pass is cut short, the chain still continues.
         scheduleRefresh()
+        let turn = RefreshTurn(task)
         let work = Task { @MainActor in
             await AppState.shared.backgroundRefresh()
-            task.setTaskCompleted(success: true)
+            turn.end(success: true)
         }
-        task.expirationHandler = { work.cancel() }
+        // Called on whichever queue iOS likes, so it hops to end the turn.
+        task.expirationHandler = { @Sendable in
+            work.cancel()
+            Task { @MainActor in turn.end(success: false) }
+        }
     }
 
     /// Ask for a pass in about fifteen minutes. iOS decides when it actually runs, based
@@ -62,6 +67,21 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
             let reason = "\(error)"
             Task { @MainActor in AppState.shared.sessionLog.write("background refresh not scheduled: \(reason)") }
         }
+    }
+}
+
+/// One background refresh, ended once: by the work finishing, or by iOS calling time on it.
+/// The work can be left waiting on Health for longer than the turn lasts, and iOS kills an
+/// app that lets a turn run out without ending it.
+@MainActor
+private final class RefreshTurn {
+    private var task: BGTask?
+
+    init(_ task: BGTask) { self.task = task }
+
+    func end(success: Bool) {
+        task?.setTaskCompleted(success: success)
+        task = nil
     }
 }
 

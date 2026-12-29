@@ -170,6 +170,21 @@ with its `WKApplicationDelegate`: the phone link is listening from launch, so a 
 pushed for the complication is taken in the background instead of waiting for someone to
 open the app.
 
+None of them may wait on Health where the app can't afford to. Health lives in another
+process, and asking what this app is allowed to write, which reads like looking up a
+property, blocks until that process answers. One morning it was crashing over and over on a
+question from a different app, and this one, which asked on the main thread at launch and at
+every catch-up, was killed by iOS for not responding, five times in two minutes and four of
+them on its launch screen. So `HealthKitWaterLogger`
+asks on a queue of its own, and the app opens on the answer it had last time. With Health
+away you can still log, correct and delete drinks; they are written when it comes back, each
+once however many times the app tried meanwhile, and one that was corrected or deleted while
+its write was stuck is put right in Health afterwards. The rings for the week and the streak
+wait for it.
+
+A background refresh that iOS calls time on is ended there and then, whatever it was still
+waiting for.
+
 The link itself is believed only as far as CoreBluetooth confirms it. When the bottle
 turns up under a new address, the pending connect to the old one is cancelled, and the
 callback reporting that cancel can arrive minutes later or never. For a while a flag set

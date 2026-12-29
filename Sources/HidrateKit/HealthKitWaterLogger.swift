@@ -89,16 +89,34 @@ public final class HealthKitWaterLogger: @unchecked Sendable {
     public static var isAvailable: Bool { HKHealthStore.isHealthDataAvailable() }
 
     private let store = HKHealthStore()
+    /// Where Health is asked what this app may write. One question at a time, so however
+    /// many are waiting on a Health that isn't answering, they hold up one thread.
+    private let statusQueue = DispatchQueue(label: "HidrateKit.health-status", qos: .userInitiated)
     private let waterType = HKQuantityType(.dietaryWater)
     private let unit = HKUnit.literUnit(with: .milli)
 
     public init() {}
 
+    /// Whether this app may write water, asked away from the caller's thread.
+    ///
+    /// `authorizationStatus(for:)` looks like reading a property and is a call to another
+    /// process that blocks until Health's daemon answers. It can take as long as it likes:
+    /// with the daemon down, a launch that asked on the main thread waited there until iOS
+    /// killed it, and so did the next one. So it is only ever asked here, and whoever wants
+    /// the answer waits without holding a thread.
     public var sharingStatus: HKAuthorizationStatus {
-        store.authorizationStatus(for: waterType)
+        get async {
+            await withCheckedContinuation { continuation in
+                statusQueue.async { [store, waterType] in
+                    continuation.resume(returning: store.authorizationStatus(for: waterType))
+                }
+            }
+        }
     }
 
-    public var canWrite: Bool { sharingStatus == .sharingAuthorized }
+    public var canWrite: Bool {
+        get async { await sharingStatus == .sharingAuthorized }
+    }
 
     public func requestAuthorization() async throws {
         guard Self.isAvailable else { throw LoggerError.unavailable }
@@ -114,7 +132,7 @@ public final class HealthKitWaterLogger: @unchecked Sendable {
         metadata: [String: String] = [:]
     ) async throws -> UUID {
         guard Self.isAvailable else { throw LoggerError.unavailable }
-        guard canWrite else { throw LoggerError.notAuthorized }
+        guard await canWrite else { throw LoggerError.notAuthorized }
         let quantity = HKQuantity(unit: unit, doubleValue: milliliters)
         var meta: [String: Any] = [HKMetadataKeyWasUserEntered: false]
         for (key, value) in metadata { meta[key] = value }
