@@ -61,6 +61,11 @@ struct IntakeEntry: Identifiable, Codable, Hashable {
     var rawAfter: Int?
     var healthError: String?
     var approximate: Bool = false
+    /// Whether this drink belongs in Apple Health, settled when it is logged. That is what
+    /// says a drink Health never took is owed to it, whatever became of the write: one cut
+    /// off by the app closing leaves no error behind to go by. Nil for a drink logged
+    /// before this was kept.
+    var meantForHealth: Bool?
 }
 
 /// A Health sample this app wrote for a drink since deleted, which Health hasn't yet let
@@ -780,15 +785,18 @@ final class AppState {
         add(IntakeEntry(id: id, date: date, volumeML: volumeML, source: source))
     }
 
-    private func add(_ entry: IntakeEntry) {
-        sessionLog.write("intake \(Int(entry.volumeML))mL source=\(entry.source.rawValue) autoLog=\(autoLogToHealth && entry.volumeML >= minimumLogML)")
+    private func add(_ drink: IntakeEntry) {
+        var entry = drink
+        let goesToHealth = autoLogToHealth && entry.volumeML >= minimumLogML
+        entry.meantForHealth = goesToHealth
+        sessionLog.write("intake \(Int(entry.volumeML))mL source=\(entry.source.rawValue) autoLog=\(goesToHealth)")
         if flashLEDOnDrink, !entry.source.isHandLogged, model.isConnected {
             flashDrinkLED()
         }
         entries.insert(entry, at: 0)
         if entries.count > 2000 { entries.removeLast(entries.count - 2000) }
-        if autoLogToHealth, entry.volumeML >= minimumLogML {
-            Task { await logToHealth(entry) }
+        if goesToHealth {
+            Task { await logToHealth(entry, firstTry: true) }
         }
         checkGoalReached()
     }
@@ -923,15 +931,29 @@ final class AppState {
 
     /// Write one drink to Health. `quietly` keeps a failure out of the alert: a retry
     /// nobody asked for shouldn't greet them with an error when the app next opens.
-    func logToHealth(_ entry: IntakeEntry, quietly: Bool = false) async {
+    ///
+    /// Unless it is the drink's `firstTry`, Health is asked first whether it has it. An
+    /// earlier write can have landed without the app living to hear of it, and writing
+    /// again would count the drink twice.
+    func logToHealth(_ entry: IntakeEntry, quietly: Bool = false, firstTry: Bool = false) async {
+        guard let index = entries.firstIndex(where: { $0.id == entry.id }), entries[index].healthKitUUID == nil else { return }
         sessionLog.write("healthkit write \(Int(entry.volumeML))mL for \(entry.id)")
-        guard let written = entries.first(where: { $0.id == entry.id }), written.healthKitUUID == nil else { return }
         // Health can sit on a write for as long as it likes, and each catch-up meanwhile
         // would send the same drink again, all of them landing when it comes back.
         guard healthWritesInFlight.insert(entry.id).inserted else {
             return sessionLog.write("healthkit write of \(entry.id) is already waiting on Health")
         }
+        // On disk before Health is asked for anything: if the app closes while it waits,
+        // this is all that says the drink is still owed.
+        if entries[index].meantForHealth != true { entries[index].meantForHealth = true }
         do {
+            if !firstTry { try await claimEarlierWrite(of: entry.id) }
+            // Read only now, since it can have been corrected or deleted while Health was
+            // looking, or turned out to be there already.
+            guard let written = entries.first(where: { $0.id == entry.id }), written.healthKitUUID == nil else {
+                healthWritesInFlight.remove(entry.id)
+                return await refreshHealthTotal()
+            }
             var metadata: [String: String] = [
                 HealthKitWaterLogger.MetadataKey.source: written.source.rawValue,
                 HealthKitWaterLogger.MetadataKey.eventID: entry.id.uuidString,
@@ -941,8 +963,7 @@ final class AppState {
             let device = WaterSourceDevice(deviceInformation: model.deviceInformation, localIdentifier: model.connectedBottleName)
             let uuid = try await health.logWater(milliliters: written.volumeML, at: written.date, device: device, metadata: metadata)
             healthWritesInFlight.remove(entry.id)
-            let index = entries.firstIndex { $0.id == entry.id }
-            if let index, entries[index].volumeML == written.volumeML, entries[index].date == written.date {
+            if let index = entries.firstIndex(where: { $0.id == entry.id }), entries[index].volumeML == written.volumeML, entries[index].date == written.date {
                 entries[index].healthKitUUID = uuid
                 entries[index].healthError = nil
             } else {
@@ -965,16 +986,52 @@ final class AppState {
         }
     }
 
-    /// Try again for every drink whose Health write failed. A drink arriving from the
+    /// Take over a sample an earlier write of this drink left in Health. One that no longer
+    /// matches, because the drink was corrected or deleted since, is taken out instead.
+    private func claimEarlierWrite(of id: UUID) async throws {
+        for sample in try await health.samples(eventID: id) {
+            // Already on its way out, from a correction made earlier.
+            guard !pendingHealthDeletions.contains(where: { $0.uuid == sample.id }) else { continue }
+            if let index = entries.firstIndex(where: { $0.id == id }), entries[index].healthKitUUID == nil,
+               abs(entries[index].volumeML - sample.milliliters) < 0.5,
+               abs(entries[index].date.timeIntervalSince(sample.date)) < 1 {
+                sessionLog.write("Health already had \(id)")
+                entries[index].healthKitUUID = sample.id
+                entries[index].healthError = nil
+            } else {
+                pendingHealthDeletions.append(PendingHealthDeletion(uuid: sample.id, date: sample.date, volumeML: sample.milliliters))
+            }
+        }
+        await flushHealthDeletions()
+    }
+
+    /// Whether a drink that isn't in Health should be. Of those logged before that was
+    /// kept, every one, as long as saving automatically has never been switched off.
+    private func isOwedToHealth(_ entry: IntakeEntry) -> Bool {
+        guard entry.healthKitUUID == nil, entry.volumeML >= minimumLogML else { return false }
+        return entry.healthError != nil || entry.meantForHealth ?? (defaults.object(forKey: Keys.autoLog) == nil)
+    }
+
+    /// Try again for every drink Health should have and doesn't. A drink arriving from the
     /// watch is written the moment it is adopted, which is often in the background with
-    /// the phone locked, and Health's helper can refuse the call then; the drink kept the
-    /// error and nothing ever tried again, so it sat in the app and never in Health. Only
-    /// drinks a write was attempted for: one logged while auto-logging was off was never
-    /// meant to go.
+    /// the phone locked, and Health's helper can refuse the call then. And a write Health
+    /// never answers ends with the app: drinks added while Health was down, and the app
+    /// closed soon after, sat in the app and never in Health, because only a write that
+    /// had failed was tried again and these had not got as far as failing. One logged
+    /// while auto-logging was off was never meant to go.
+    ///
+    /// Not while the phone is locked: Health can't be asked what it has then.
     func retryHealthWrites() async {
-        guard HealthKitWaterLogger.isAvailable, healthAuthorized, autoLogToHealth else { return }
-        let owed = entries.filter { $0.healthKitUUID == nil && $0.healthError != nil && $0.volumeML >= minimumLogML }
+        guard HealthKitWaterLogger.isAvailable, autoLogToHealth else { return }
+        let owed = entries.filter { isOwedToHealth($0) && !healthWritesInFlight.contains($0.id) }
         guard !owed.isEmpty else { return }
+        guard UIApplication.shared.isProtectedDataAvailable else {
+            return sessionLog.write("\(owed.count) Health write(s) waiting: the phone is locked")
+        }
+        // Asked rather than remembered: at launch the answer held is last time's, and leave
+        // to write given since would go unused until the app was next opened.
+        healthAuthorized = await health.canWrite
+        guard healthAuthorized else { return }
         sessionLog.write("retrying \(owed.count) Health write(s)")
         for entry in owed { await logToHealth(entry, quietly: true) }
     }

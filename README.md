@@ -182,6 +182,15 @@ once however many times the app tried meanwhile, and one that was corrected or d
 its write was stuck is put right in Health afterwards. The rings for the week and the streak
 wait for it.
 
+That holds when the app closes before Health is back, too. Each drink records, as it is
+logged, whether it is meant for Health, and any that is and isn't there is written at the
+next catch-up. The app used to try again only for a write that had failed, and one still
+waiting when the app went away hadn't, so four drinks logged one morning while Health was
+down stayed out of it. Before writing a drink again it asks Health for a sample carrying that
+drink's id, since the earlier write can have landed without the app hearing of it; that
+sample is taken over, or removed if the drink has been corrected since. It waits for the
+phone to be unlocked, because Health can't be asked while it is locked.
+
 A background refresh that iOS calls time on is ended there and then, whatever it was still
 waiting for. The watch app has a limit of its own: it lets go of a delivery it is holding
 after 12 seconds, because watchOS kills it at 15.

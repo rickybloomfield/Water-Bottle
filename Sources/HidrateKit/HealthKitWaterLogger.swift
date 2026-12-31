@@ -168,7 +168,18 @@ public final class HealthKitWaterLogger: @unchecked Sendable {
 
     /// Every water sample between two dates, newest first, with its source.
     public func samples(from start: Date, to end: Date) async throws -> [WaterSample] {
-        let predicate = HKQuery.predicateForSamples(withStart: start, end: end)
+        try await samples(matching: HKQuery.predicateForSamples(withStart: start, end: end))
+    }
+
+    /// The samples this app wrote for one drink, by the id each carries in its metadata.
+    /// How a write whose answer never arrived is told from one that never happened.
+    public func samples(eventID: UUID) async throws -> [WaterSample] {
+        try await samples(matching: HKQuery.predicateForObjects(
+            withMetadataKey: MetadataKey.eventID, allowedValues: [eventID.uuidString]
+        )).filter(\.isFromThisApp)
+    }
+
+    private func samples(matching predicate: NSPredicate) async throws -> [WaterSample] {
         let descriptor = HKSampleQueryDescriptor(
             predicates: [.quantitySample(type: waterType, predicate: predicate)],
             sortDescriptors: [SortDescriptor(\.startDate, order: .reverse)]
