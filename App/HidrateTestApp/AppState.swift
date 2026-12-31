@@ -1,3 +1,4 @@
+import Accessibility
 import Foundation
 import HidrateKit
 import UIKit
@@ -291,7 +292,7 @@ final class AppState {
         }
     }
     /// Drinks on their way to Health.
-    private var healthWritesInFlight: Set<UUID> = []
+    private(set) var healthWritesInFlight: Set<UUID> = []
     /// Today's water samples written by *other* apps (ours are already in `entries`).
     private(set) var externalTodaySamples: [WaterSample] = []
     var lastError: String?
@@ -929,6 +930,30 @@ final class AppState {
     func volume(_ ml: Double) -> String { unit.format(ml) }
     func volumeNumber(_ ml: Double) -> String { unit.number(ml) }
 
+    /// How a drink stands with Apple Health.
+    enum HealthState: Equatable {
+        case saved, saving, notSaved
+        case failed(String)
+    }
+
+    /// Looked up by id, so a screen holding a copy of the drink still hears how it went.
+    func healthState(of entry: IntakeEntry) -> HealthState {
+        let entry = entries.first { $0.id == entry.id } ?? entry
+        if entry.healthKitUUID != nil { return .saved }
+        if healthWritesInFlight.contains(entry.id) { return .saving }
+        return entry.healthError.map(HealthState.failed) ?? .notSaved
+    }
+
+    /// Save to Health, tapped. Says whether Health took the drink, for whoever was tapped
+    /// to show; the reason it didn't stays with the drink rather than going to the alert,
+    /// which can't come up over the sheet the button is on.
+    func saveToHealth(_ entry: IntakeEntry) async -> Bool {
+        await logToHealth(entry, quietly: true)
+        let saved = healthState(of: entry) == .saved
+        AccessibilityNotification.Announcement(saved ? "Saved to Health" : "Couldn't save to Health").post()
+        return saved
+    }
+
     /// Write one drink to Health. `quietly` keeps a failure out of the alert: a retry
     /// nobody asked for shouldn't greet them with an error when the app next opens.
     ///
@@ -1011,6 +1036,9 @@ final class AppState {
         guard entry.healthKitUUID == nil, entry.volumeML >= minimumLogML else { return false }
         return entry.healthError != nil || entry.meantForHealth ?? (defaults.object(forKey: Keys.autoLog) == nil)
     }
+
+    /// Whether the app will go on trying to save its unsaved drinks without being asked.
+    var retriesHealthWrites: Bool { HealthKitWaterLogger.isAvailable && healthAuthorized && autoLogToHealth }
 
     /// Try again for every drink Health should have and doesn't. A drink arriving from the
     /// watch is written the moment it is adopted, which is often in the background with

@@ -16,6 +16,9 @@ struct DrinkItemRow: View {
     var onOpen: () -> Void
     var onDelete: (IntakeEntry) -> Void
 
+    /// Whether Health took the drink, each time the menu was used to ask.
+    @State private var saveOutcomes: [Bool] = []
+
     private var selecting: Bool { editMode?.wrappedValue.isEditing ?? false }
 
     var body: some View {
@@ -31,10 +34,32 @@ struct DrinkItemRow: View {
         // While drinks are being picked a tap is the list's, to toggle the row; the
         // gesture above would otherwise take it and open the drink instead.
         .allowsHitTesting(!selecting)
+        .sensoryFeedback(trigger: saveOutcomes) { _, outcomes in
+            outcomes.last.map { $0 ? .success : .error }
+        }
+    }
+
+    /// Filled once Health has the drink, and turning while it is on its way there.
+    @ViewBuilder
+    private func healthMark(_ health: AppState.HealthState) -> some View {
+        let saved = health == .saved
+        ZStack {
+            // Kept under the spinner, so the row doesn't shift as one takes over.
+            Image(systemName: saved ? "heart.fill" : "heart")
+                .foregroundStyle(saved ? Color.pink : Color.secondary)
+                .font(.subheadline)
+                .contentTransition(.symbolEffect(.replace))
+                .opacity(health == .saving ? 0 : 1)
+            if health == .saving { ProgressView().controlSize(.small) }
+        }
+        .animation(.snappy, value: health)
+        .accessibilityElement()
+        .accessibilityLabel(saved ? "Saved to Health" : health == .saving ? "Saving to Health" : "Not saved to Health")
     }
 
     private func entryRow(_ entry: IntakeEntry) -> some View {
-        HStack(spacing: 14) {
+        let health = app.healthState(of: entry)
+        return HStack(spacing: 14) {
             Image(systemName: entry.source.symbolName)
                 .foregroundStyle(.blue)
                 .frame(width: 28, height: 28)
@@ -46,12 +71,12 @@ struct DrinkItemRow: View {
                 }
                 Text("\(entry.source.rowLabel) · \(entry.date.formatted(date: .omitted, time: .shortened))")
                     .font(.caption).foregroundStyle(.secondary)
+                if case .failed = health {
+                    Text("Couldn't save to Health").font(.caption).foregroundStyle(.orange)
+                }
             }
             Spacer()
-            Image(systemName: entry.healthKitUUID == nil ? "heart" : "heart.fill")
-                .foregroundStyle(entry.healthKitUUID == nil ? Color.secondary : Color.pink)
-                .font(.subheadline)
-                .accessibilityLabel(entry.healthKitUUID == nil ? "Not saved to Health" : "Saved to Health")
+            healthMark(health)
             chevron
         }
         .accessibilityHint(entry.source.isHandLogged ? "Double tap to edit" : "Double tap for details")
@@ -61,8 +86,10 @@ struct DrinkItemRow: View {
             } else {
                 Button("Details", systemImage: "info.circle", action: onOpen)
             }
-            if entry.healthKitUUID == nil {
-                Button("Save to Health", systemImage: "heart") { Task { await app.logToHealth(entry) } }
+            if health != .saved, health != .saving {
+                Button("Save to Health", systemImage: "heart") {
+                    Task { saveOutcomes.append(await app.saveToHealth(entry)) }
+                }
             }
             // The destructive role reddens the title but leaves the symbol on the app's
             // accent, and a foreground style on the label doesn't reach how a menu draws

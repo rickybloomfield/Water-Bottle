@@ -63,7 +63,16 @@ struct DrinkDetailView: View {
 
     @State private var volumeML: Double
     @State private var time: Date
-    @State private var isSaving = false
+    /// How the drink stood with Health when its changes were saved. A correction takes the
+    /// old sample out before the new one goes in, and the sheet closing over that has no
+    /// need to show it.
+    @State private var healthWhenEdited: AppState.HealthState?
+    /// Saving to Health was asked for here, so what came of it is worth showing here.
+    @State private var askedToSave = false
+    /// Whether Health took the drink, each time it was asked.
+    @State private var saveOutcomes: [Bool] = []
+    /// Health has had long enough that a spinner alone no longer explains the wait.
+    @State private var healthIsSlow = false
 
     init(item: AppState.TodayItem, onDelete: @escaping (IntakeEntry) -> Void = { _ in }) {
         self.item = item
@@ -72,10 +81,14 @@ struct DrinkDetailView: View {
         _time = State(initialValue: item.date)
     }
 
+    /// The drink as the app holds it now. The one the sheet was opened with is a copy from
+    /// that moment: drawn from it, a drink saved to Health here went on saying it wasn't.
     private var entry: IntakeEntry? {
-        if case .entry(let entry) = item { return entry }
-        return nil
+        guard case .entry(let opened) = item else { return nil }
+        return app.entries.first { $0.id == opened.id } ?? opened
     }
+
+    private var isSaving: Bool { healthWhenEdited != nil }
 
     private var sample: WaterSample? {
         if case .health(let sample) = item { return sample }
@@ -128,9 +141,10 @@ struct DrinkDetailView: View {
                     ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Save") {
-                            isSaving = true
+                            guard let entry else { return }
+                            healthWhenEdited = app.healthState(of: entry)
                             Task {
-                                if let entry { await app.update(entry, volumeML: volumeML, at: onEntryDay(time)) }
+                                await app.update(entry, volumeML: volumeML, at: onEntryDay(time))
                                 dismiss()
                             }
                         }
@@ -145,25 +159,76 @@ struct DrinkDetailView: View {
         // Pinned, so dragging between the two heights doesn't swap the sheet from
         // translucent to opaque halfway through the drag.
         .presentationBackground(.regularMaterial)
+        .sensoryFeedback(trigger: saveOutcomes) { _, outcomes in
+            outcomes.last.map { $0 ? .success : .error }
+        }
+    }
+
+    /// Where the button to save stands, and what became of it: the answer comes up under
+    /// the finger that asked.
+    @ViewBuilder
+    private func healthRow(_ entry: IntakeEntry, _ health: AppState.HealthState) -> some View {
+        switch health {
+        case .saved:
+            if askedToSave {
+                Label("Saved to Health", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+            }
+        case .saving:
+            HStack(spacing: 10) {
+                ProgressView()
+                Text("Saving to Health…").foregroundStyle(.secondary)
+            }
+        case .notSaved, .failed:
+            Button("Save to Health") {
+                askedToSave = true
+                Task { saveOutcomes.append(await app.saveToHealth(entry)) }
+            }
+        }
+    }
+
+    /// Why a drink isn't in Health yet, when there is something to say about it.
+    @ViewBuilder
+    private func healthNote(_ health: AppState.HealthState) -> some View {
+        switch health {
+        case .failed(let reason):
+            Label {
+                Text("Couldn't save to Apple Health. \(reason)\(app.retriesHealthWrites ? " Hydration will try again the next time you open it." : "")")
+            } icon: {
+                Image(systemName: "exclamationmark.triangle.fill")
+            }
+            .foregroundStyle(.orange)
+        case .saving where healthIsSlow:
+            Text("Apple Health isn't answering.\(app.retriesHealthWrites ? " You can close this: Hydration will save the drink when it does." : "")")
+        default:
+            EmptyView()
+        }
     }
 
     @ViewBuilder
     private var detailSection: some View {
         if let entry {
+            let health = healthWhenEdited ?? app.healthState(of: entry)
             Section {
                 LabeledContent("Logged from", value: entry.source.rowLabel)
-                LabeledContent("In Apple Health", value: entry.healthKitUUID == nil ? "No" : "Yes")
-                if entry.healthKitUUID == nil {
-                    Button("Save to Health") { Task { await app.logToHealth(entry) } }
-                }
+                LabeledContent("In Apple Health", value: health == .saved ? "Yes" : "No")
+                healthRow(entry, health)
             } footer: {
-                if entry.source == .emptied {
-                    Text("What the app believed was still in the bottle when you marked it empty.")
-                } else if entry.approximate {
-                    Text("Measured when the bottle came back to rest after being out of range or carried around, so the amount is what left the scale less the drift it could have picked up meanwhile, and the time is the middle of that gap. If the bottle was poured out rather than drunk, delete this.")
-                } else if entry.healthKitUUID != nil, isEditable {
-                    Text("Health can't change a sample once written, so saving removes the old one and writes a new one.")
+                VStack(alignment: .leading, spacing: 8) {
+                    healthNote(health)
+                    if entry.source == .emptied {
+                        Text("What the app believed was still in the bottle when you marked it empty.")
+                    } else if entry.approximate {
+                        Text("Measured when the bottle came back to rest after being out of range or carried around, so the amount is what left the scale less the drift it could have picked up meanwhile, and the time is the middle of that gap. If the bottle was poured out rather than drunk, delete this.")
+                    } else if health == .saved, isEditable {
+                        Text("Health can't change a sample once written, so correcting this drink removes the old one and writes a new one.")
+                    }
                 }
+            }
+            .task(id: health == .saving) {
+                healthIsSlow = false
+                guard health == .saving, (try? await Task.sleep(for: .seconds(3))) != nil else { return }
+                withAnimation { healthIsSlow = true }
             }
         } else if let sample {
             Section {

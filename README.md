@@ -19,7 +19,8 @@ Talk to a HidrateSpark PRO water bottle directly over Bluetooth, without the off
   itself, or from its long-press menu — or tap Select, pick several, and delete them
   together.
   Any drink can be tapped for its details — where it came from and whether it reached
-  Apple Health. One you logged by hand, in the app or on the widget or watch, can also be corrected
+  Apple Health. One that didn't can be saved there, or from its long-press menu, and the
+  button turns into what became of it: saving, saved, or why Health wouldn't take it. One you logged by hand, in the app or on the widget or watch, can also be corrected
   there; one the bottle weighed cannot, since editing a measurement would quietly disagree
   with the level the app is tracking, and one from Health belongs to the app that wrote it.
   **Progress** charts daily/weekly/monthly intake from Apple Health with streaks and

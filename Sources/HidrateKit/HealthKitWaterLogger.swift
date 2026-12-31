@@ -73,7 +73,7 @@ public final class HealthKitWaterLogger: @unchecked Sendable {
         public var errorDescription: String? {
             switch self {
             case .unavailable: "HealthKit is not available on this device."
-            case .notAuthorized: "Water intake writing has not been authorized in Health."
+            case .notAuthorized: "Writing water isn't allowed. Turn it on in Settings, under Privacy & Security → Health Data."
             }
         }
     }
